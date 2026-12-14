@@ -105,7 +105,8 @@ def test_total_oil_override_beats_cook_guess(t):
 
     over = est_mod.estimate(items, t, oil_g=24)
     assert over.total_oil_kcal == 216, "24g × 9"
-    assert sum(1 for i in over.items if i.kcal_oil > 0) == 1, "整餐油只挂一条"
+    assert all(i.kcal_oil == 0 for i in over.items), "油挂在餐上，不摊到某条食材"
+    assert over.total_kcal == base.total_food_kcal + 216
     assert any("你确认的整餐" in w for w in over.warnings)
     assert not any("按做法给固定假设" in w for w in over.warnings), "改过就不该再报按做法推的警告"
 

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS meals(
   source      TEXT DEFAULT '',           -- photo / text / api
   photo       TEXT DEFAULT '',           -- 原图路径，不存图本身
   request_id  TEXT DEFAULT '',           -- 对应契约信封的 request_id
+  oil_g       REAL,                      -- 整餐烹调油：**人改过才非空**，否则按各菜做法推
   created_at  TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS meal_items(
@@ -45,12 +47,22 @@ CREATE INDEX IF NOT EXISTS idx_meals_eaten ON meals(eaten_at);
 
 
 def connect(path: str | Path | None = None) -> sqlite3.Connection:
-    p = Path(path) if path else DB_PATH
+    """库路径可按 `CT_DB` 覆盖：联调/自测时不该往真实记录里写。"""
+    p = Path(path) if path else Path(os.getenv("CT_DB") or DB_PATH)
     p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(p)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """幂等补列。`oil_g` 是后加的：油量是人给的输入项，不存下来重算就丢。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(meals)")}
+    if "oil_g" not in cols:
+        conn.execute("ALTER TABLE meals ADD COLUMN oil_g REAL")
+        conn.commit()
 
 
 def save_meal(
@@ -61,15 +73,22 @@ def save_meal(
     source: str = "",
     photo: str = "",
     request_id: str = "",
+    oil_g: float | None = None,
     conn: sqlite3.Connection | None = None,
 ) -> int:
-    """items 是 `ItemEstimate`；只写原料，不写热量与折算克数。"""
+    """items 是 `ItemEstimate`；只写原料，不写热量与折算克数。
+
+    `oil_g` 例外地要落库：它不是结论，是人给的输入项（硬约束第 19 条），
+    不存下来下次重算就只能退回按做法猜。
+    """
     own = conn is None
     conn = conn or connect()
     try:
         cur = conn.execute(
-            "INSERT INTO meals(eaten_at, meal, source, photo, request_id, created_at) VALUES(?,?,?,?,?,?)",
-            (eaten_at, meal, source, photo, request_id, datetime.now().isoformat(timespec="seconds")),
+            "INSERT INTO meals(eaten_at, meal, source, photo, request_id, oil_g, created_at)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (eaten_at, meal, source, photo, request_id, oil_g,
+             datetime.now().isoformat(timespec="seconds")),
         )
         meal_id = int(cur.lastrowid)
         for it in items:

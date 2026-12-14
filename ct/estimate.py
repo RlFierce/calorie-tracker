@@ -52,18 +52,29 @@ class MealEstimate:
     items: list[ItemEstimate] = field(default_factory=list)
     unmatched: list[ItemEstimate] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # 人在确认页改过的整餐油量（克）。有值时不再逐菜加油，油单独挂在这一层：
+    # 油是整餐的输入项，硬摊到「粥」头上会让人以为那碗粥 377 大卡。
+    oil_g_override: float | None = None
 
     @property
     def total_kcal(self) -> float:
-        return round(sum(i.kcal or 0 for i in self.items), 0)
+        return round(sum(i.kcal or 0 for i in self.items)
+                     + (self.oil_kcal_override or 0), 0)
 
     @property
     def total_food_kcal(self) -> float:
         return round(sum(i.kcal_food or 0 for i in self.items), 0)
 
     @property
+    def oil_kcal_override(self) -> float | None:
+        if self.oil_g_override is None:
+            return None
+        return round(self.oil_g_override * portion.OIL_KCAL_PER_GRAM, 1)
+
+    @property
     def total_oil_kcal(self) -> float:
-        return round(sum(i.kcal_oil for i in self.items), 0)
+        return round(sum(i.kcal_oil for i in self.items)
+                     + (self.oil_kcal_override or 0), 0)
 
     @property
     def matched_count(self) -> int:
@@ -145,19 +156,18 @@ def _apply_oil(items: list[ItemEstimate]) -> tuple[list[str], int]:
     return warnings, len(groups)
 
 
-def _apply_total_oil(items: list[ItemEstimate], oil_g: float) -> None:
+def _apply_total_oil(meal: MealEstimate, oil_g: float) -> None:
     """人在确认页改了整餐油量：不再按各菜做法推，直接用这个数。
 
     油是唯一的「输入项」而不是结论——做法判不稳（凉拌被说成炒），但油量本身
     是人在看照片时能凭常识给的。所以给人一个改油的口子，热量照旧不可改。
+
+    油挂在餐这一层而不是摊到某条食材上：摊上去界面就会显示「粥 377 大卡」，
+    而粥里一滴油都没有，那个数是整桌的。
     """
-    live = [e for e in items if e.grams and e.kcal_food is not None]
-    if not live:
-        return
-    host = max(live, key=lambda e: e.kcal_food or 0)
-    host.kcal_oil = round(oil_g * portion.OIL_KCAL_PER_GRAM, 1)
-    word = "不含烹调油" if oil_g <= 0 else f"含烹调油约 {oil_g:.0f}g"
-    host.note = (host.note + "；" if host.note else "") + f"{word}（整餐量，你改过）"
+    meal.oil_g_override = float(oil_g)
+    meal.warnings.append(
+        f"烹调油按你确认的整餐 {oil_g:.0f}g 计，不按各菜做法推算")
 
 
 def estimate(items: list[dict], table: FoodTable,
@@ -176,9 +186,7 @@ def estimate(items: list[dict], table: FoodTable,
         oil_warnings, _ = _apply_oil(out.items)
         out.warnings.extend(oil_warnings)
     else:
-        _apply_total_oil(out.items, oil_g)
-        out.warnings.append(
-            f"烹调油按你确认的整餐 {oil_g:.0f}g 计，不按各菜做法推算")
+        _apply_total_oil(out, oil_g)
 
     if out.unmatched:
         names = "、".join(u.name for u in out.unmatched)
