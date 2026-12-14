@@ -133,3 +133,15 @@ def test_suggest_handles_generic_word():
     assert cands, "泛称应给出候选清单"
     assert all("鱼" in f.name for f in cands)
     assert not any("干" in f.name for f in cands), "泛称候选不该先给干货"
+
+
+def test_derived_food_not_matched_to_its_ingredient():
+    """「玉米饼」不能落到「玉米」：剥后缀只剥名词后缀，剥完必须精确命中。
+
+    这是把「包含即匹配」改成「后缀白名单」的原因——包含匹配会把
+    玉米饼→玉米、血肠→肠、包子→包，认不出来就老实说没认出来。
+    """
+    t = table_fn()
+    assert t.lookup("玉米饼").food is None
+    assert t.lookup("血肠").food is None
+    assert t.lookup("小笼包").food is None

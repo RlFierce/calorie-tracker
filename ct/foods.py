@@ -42,6 +42,9 @@ _OIL_FALLBACK = {"植物油": 899.0, "动物油脂类": 897.0}
 
 # 高频词里算法会挑错的那几个。只放「同名多条、且排序规则选不对」的，
 # 不放全部别名——别名该由 split_name 自动提，这张表是补丁，不是主数据。
+# 模型给本体加的名词后缀（榴莲肉 / 香肠片 / 土豆块），剥掉再精确查一次
+_SUFFIX_NOUNS = ("肉", "片", "块", "丝", "丁", "末", "段", "条", "粒", "仁", "碎")
+
 PINNED = {
     "西红柿": "番茄［西红柿］",          # 否则会被「奶柿子［西红柿］」抢走
     "番茄": "番茄［西红柿］",            # 否则会选「番茄（整个，罐头）」
@@ -289,17 +292,18 @@ class FoodTable:
         if core_q and core_q != q and core_q in self._by_name:
             return self._pick(self._by_name[core_q], q, "alias")
 
-        # 2.5 反向包含：模型爱给本体加后缀（「榴莲肉」「白米饭」「香肠片」），
-        #     成分表存的是本体名。取 q 里最长的键，避免「肉」「面」单字乱撞。
+        # 2.5 后缀剥离：模型爱给本体加名词后缀（「榴莲肉」「香肠片」「土豆块」）。
+        #     只剥固定几个后缀、剥完必须精确命中——不能「包含即匹配」，
+        #     否则「玉米饼」会落到「玉米（鲜）」，那是两样东西。
         if len(q) >= 3:
-            inner = [k for k in self._keys if len(k) >= 2 and k in q]
-            if inner:
-                longest = max(len(k) for k in inner)
-                keep = [k for k in inner if len(k) >= longest - 1]
-                hits = list({f.code: f for k in keep for f in self._by_name[k]}.values())
-                m = self._pick(hits, q, "suffix")
-                m.note = (m.note + "；" if m.note else "") + f"按「{m.food.name}」理解，请核对"
-                return m
+            for suf in _SUFFIX_NOUNS:
+                if q.endswith(suf) and len(q) > len(suf) + 1:
+                    hits = self._by_name.get(q[: -len(suf)], [])
+                    fresh = [f for f in hits if _rank(f) >= 0]
+                    if fresh:
+                        m = self._pick(fresh, q, "suffix")
+                        m.note = (m.note + "；" if m.note else "") + f"按「{m.food.name}」理解，请核对"
+                        return m
 
         # 3. 子串：「牛奶」→「鲜牛奶」、「鸡胸」→「鸡胸脯肉」。
         #    只在**最短的那批键**里挑——否则「牛奶」会跨 76 条「牛奶粉 / 牛奶巧克力」乱撞。
