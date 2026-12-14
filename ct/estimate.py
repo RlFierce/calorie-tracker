@@ -145,7 +145,23 @@ def _apply_oil(items: list[ItemEstimate]) -> tuple[list[str], int]:
     return warnings, len(groups)
 
 
-def estimate(items: list[dict], table: FoodTable) -> MealEstimate:
+def _apply_total_oil(items: list[ItemEstimate], oil_g: float) -> None:
+    """人在确认页改了整餐油量：不再按各菜做法推，直接用这个数。
+
+    油是唯一的「输入项」而不是结论——做法判不稳（凉拌被说成炒），但油量本身
+    是人在看照片时能凭常识给的。所以给人一个改油的口子，热量照旧不可改。
+    """
+    live = [e for e in items if e.grams and e.kcal_food is not None]
+    if not live:
+        return
+    host = max(live, key=lambda e: e.kcal_food or 0)
+    host.kcal_oil = round(oil_g * portion.OIL_KCAL_PER_GRAM, 1)
+    word = "不含烹调油" if oil_g <= 0 else f"含烹调油约 {oil_g:.0f}g"
+    host.note = (host.note + "；" if host.note else "") + f"{word}（整餐量，你改过）"
+
+
+def estimate(items: list[dict], table: FoodTable,
+             oil_g: float | None = None) -> MealEstimate:
     out = MealEstimate()
     for it in items:
         if not (it.get("name") or "").strip():
@@ -156,13 +172,18 @@ def estimate(items: list[dict], table: FoodTable) -> MealEstimate:
         else:
             out.unmatched.append(est)
 
-    oil_warnings, _ = _apply_oil(out.items)
-    out.warnings.extend(oil_warnings)
+    if oil_g is None:
+        oil_warnings, _ = _apply_oil(out.items)
+        out.warnings.extend(oil_warnings)
+    else:
+        _apply_total_oil(out.items, oil_g)
+        out.warnings.append(
+            f"烹调油按你确认的整餐 {oil_g:.0f}g 计，不按各菜做法推算")
 
     if out.unmatched:
         names = "、".join(u.name for u in out.unmatched)
         out.warnings.append(f"{len(out.unmatched)} 条没算进去（{names}）：未匹配到成分表或该条无热量值，不猜")
-    if out.total_oil_kcal > 0:
+    if out.total_oil_kcal > 0 and oil_g is None:
         out.warnings.append(f"总热量含烹调油估算 {out.total_oil_kcal:.0f} 大卡（按做法给固定假设，不是测量值）")
     low = [i for i in out.items if i.conf is not None and i.conf < 0.5]
     if low:
