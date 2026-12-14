@@ -24,6 +24,7 @@ from pathlib import Path
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DEFAULT_CSV = DATA_DIR / "food_composition_full.csv"
+ALIAS_FILE = DATA_DIR / "alias.txt"
 
 # 括号里的内容当别名，但有些只是版本说明，不是叫法
 _NOT_ALIAS = {"代表值", "均值", "平均"}
@@ -180,7 +181,7 @@ class Match:
 
 
 class FoodTable:
-    def __init__(self, foods: list[Food]):
+    def __init__(self, foods: list[Food], alias: dict[str, str] | None = None):
         self.foods = foods
         self.by_code: dict[str, Food] = {f.code: f for f in foods}
         self._by_name: dict[str, list[Food]] = {}
@@ -188,6 +189,7 @@ class FoodTable:
             for key in (f.name, f.core, *f.aliases):
                 self._by_name.setdefault(key.strip(), []).append(f)
         self._keys = list(self._by_name)
+        self.alias = alias or {}
 
     def __len__(self) -> int:
         return len(self.foods)
@@ -228,7 +230,7 @@ class FoodTable:
                     imputed=imputed,
                 )
             )
-        return cls(foods)
+        return cls(foods, alias=_load_alias())
 
     # —— 内部：从命中列表里挑一个默认值 ——
     def _pick(self, hits: list[Food], query: str, how: str) -> Match:
@@ -255,6 +257,16 @@ class FoodTable:
             for f in self._by_name.get(pinned_name, []):
                 return Match(f, [f], "pinned", q)
 
+        # 0.5 口语别名表：模型说「大米」「白米饭」，成分表里是「米饭（蒸）」
+        target = self.alias.get(q)
+        if target:
+            hits = [f for k in (target, split_name(target)[0]) for f in self._by_name.get(k, [])]
+            hits = list({f.code: f for f in hits}.values())
+            if hits:
+                m = self._pick(hits, q, "alias")
+                m.note = (m.note + "；" if m.note else "") + f"口语名按「{m.food.name}」理解"
+                return m
+
         # 1. 原样 / 去空格
         for key in (q, q.replace(" ", "")):
             if key in self._by_name:
@@ -276,6 +288,18 @@ class FoodTable:
         core_q, alias_q = split_name(q)
         if core_q and core_q != q and core_q in self._by_name:
             return self._pick(self._by_name[core_q], q, "alias")
+
+        # 2.5 反向包含：模型爱给本体加后缀（「榴莲肉」「白米饭」「香肠片」），
+        #     成分表存的是本体名。取 q 里最长的键，避免「肉」「面」单字乱撞。
+        if len(q) >= 3:
+            inner = [k for k in self._keys if len(k) >= 2 and k in q]
+            if inner:
+                longest = max(len(k) for k in inner)
+                keep = [k for k in inner if len(k) >= longest - 1]
+                hits = list({f.code: f for k in keep for f in self._by_name[k]}.values())
+                m = self._pick(hits, q, "suffix")
+                m.note = (m.note + "；" if m.note else "") + f"按「{m.food.name}」理解，请核对"
+                return m
 
         # 3. 子串：「牛奶」→「鲜牛奶」、「鸡胸」→「鸡胸脯肉」。
         #    只在**最短的那批键**里挑——否则「牛奶」会跨 76 条「牛奶粉 / 牛奶巧克力」乱撞。
@@ -303,9 +327,38 @@ class FoodTable:
         q = (query or "").strip()
         if not q:
             return []
-        return [f for f in self.foods if q in f.name][:limit]
+        hits = [f for f in self.foods if q in f.name]
+        if not hits:
+            # 反向：「螃蟹」要能列出「河蟹/海蟹」，「榴莲肉」要能列出「榴莲」
+            hits = [f for f in self.foods if len(f.core) >= 2 and f.core in q]
+        if len(q) <= 1:
+            # 单字泛称（「鱼」）：只给人可能真要的——去掉干货、罐头、酱腌，
+            # 短名字优先，否则第一条会是「鱼肚（干）」
+            hits = [f for f in hits if not any(w in f.name for w in ("干", "罐头", "酱", "腌", "籽", "鳞"))]
+            hits.sort(key=lambda f: (len(f.core), f.code))
+        return hits[:limit]
 
 
 @lru_cache(maxsize=1)
 def table(path: str | None = None) -> FoodTable:
     return FoodTable.load(path)
+
+
+def _load_alias(path: str | Path | None = None) -> dict[str, str]:
+    """`data/alias.txt`：每行「口语名,成分表名」，# 开头是注释。
+
+    这份表指向**能吃的状态**（大米→米饭）。物资管理那边另有一份指向
+    买回来的原料（大米→稻米）——两件事实不同，不共用一张表。
+    """
+    p = Path(path) if path else ALIAS_FILE
+    if not p.exists():
+        return {}
+    out: dict[str, str] = {}
+    for raw in p.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or "," not in line:
+            continue
+        k, _, v = line.partition(",")
+        if k.strip() and v.strip():
+            out[k.strip()] = v.strip()
+    return out

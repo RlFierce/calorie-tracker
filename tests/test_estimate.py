@@ -69,3 +69,26 @@ def test_imputed_oil_flagged_in_note(t):
 def test_low_confidence_warns(t):
     m = est_mod.estimate([{"name": "米饭", "conf": 0.3, "cook": "蒸"}], t)
     assert any("置信度低于 0.5" in w for w in m.warnings)
+
+
+def test_noodle_measured_as_cooked(t):
+    table = t
+    """一碗炒面 300g 是熟面。按生面条 301 kcal 直接乘，一份炒面会算成 900 大卡。"""
+    from ct import portion
+
+    m = table.lookup("面条")
+    grams = portion.grams_for(m.food, "more")
+    assert grams <= 110, f"300g 熟面应折成约 105g 生面，得到 {grams}"
+    est = est_mod.estimate([{"name": "面条", "portion": "more", "cook": "炒"}], table)
+    assert est.total_kcal < 400
+
+
+def test_garnish_is_small_portion(t):
+    table = t
+    """炒蛋里的葱花按「一盘蔬菜 120g」算，比鸡蛋还重。"""
+    from ct import portion
+
+    for name, cap in (("葱", 15), ("姜", 10), ("蒜", 15), ("洋葱", 130)):
+        m = table.lookup(name)
+        assert m.food is not None, name
+        assert portion.grams_for(m.food, "normal") <= cap, f"{name} 基准过大"

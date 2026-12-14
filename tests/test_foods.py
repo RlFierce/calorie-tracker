@@ -3,6 +3,10 @@ import pytest
 from ct.foods import FoodTable, purchase_category, split_name, table
 
 
+def table_fn():
+    return table()
+
+
 def test_table_loads_full_dataset():
     t = table()
     assert len(t) == 1677
@@ -102,3 +106,30 @@ def test_load_from_custom_path_shrinks(tmp_path):
     t = FoodTable.load(p)
     assert len(t) == 1
     assert t.lookup("米饭").food.energy_kcal == 116
+
+
+# —— 2026-12-14 真实模型联调暴露的四种写法 ——
+
+def test_suffix_names_resolve_to_core():
+    table = table_fn()
+    """模型爱加后缀：「榴莲肉」「白米饭」「香肠片」。表里存的是本体名。"""
+    assert table.lookup("榴莲肉").food.name == "榴莲"
+    assert table.lookup("香肠片").food.core == "香肠"
+    assert table.lookup("白米饭").food.core.startswith("米饭")
+
+
+def test_alias_points_to_edible_state():
+    table = table_fn()
+    """「大米」在餐照里指的是米饭，不是生米。按生米 346 算，一碗饭会高三倍。"""
+    food = table.lookup("大米").food
+    assert food.core.startswith("米饭")
+    assert 100 < food.energy_kcal < 130
+
+
+def test_suggest_handles_generic_word():
+    table = table_fn()
+    """「鱼」这种泛称查不到，但确认页必须给得出候选，不能返回空让人干瞪眼。"""
+    cands = table.suggest("鱼", 8)
+    assert cands, "泛称应给出候选清单"
+    assert all("鱼" in f.name for f in cands)
+    assert not any("干" in f.name for f in cands), "泛称候选不该先给干货"

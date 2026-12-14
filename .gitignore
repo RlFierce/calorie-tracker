@@ -8,3 +8,7 @@ data/*.db-wal
 data/*.db-shm
 .DS_Store
 .pt/
+
+# 餐照只做测试素材，不入库
+data/photos/
+data/real_run_last.json
