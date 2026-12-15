@@ -31,6 +31,10 @@ cd ~/Developer/calorie-tracker
 `photo` 需要 `LLM_API_KEY` / `LLM_BASE_URL`（写在项目根 `.env` 或环境变量里）。
 没配就只能用 `meal` 手工喂条目。
 
+视觉模型可给备选链：`LLM_VISION_MODEL`（主，默认 `glm-4v-flash`）+ `LLM_VISION_FALLBACKS`（逗号分隔）。
+主模型 429（免费池限流，code 1305）或回了「看得清但一道菜都没有」时顺着链换下一个；全挂才报错，原因逐个带上。
+网关调用时继承 `family-hub/.env`，那边已有 `glm-4.6v-flash → glm-4.1v-thinking-flash → glm-4v-flash` 这条链。
+
 ## 数据
 
 `data/food_composition_full.csv` —— 中国食物成分表第 6 版，1677 条 / 36 字段 / 16 个一级分类。

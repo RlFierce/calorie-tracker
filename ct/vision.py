@@ -96,6 +96,30 @@ def _settings() -> tuple[str, str, str]:
     return key, base, model or "glm-4v-flash"
 
 
+def _models() -> list[str]:
+    """主模型 + 备用链。备用链来自 `LLM_VISION_FALLBACKS`（逗号分隔）。
+
+    主模型 glm-4.6v-flash 是免费池，高峰常回 429（code 1305「该模型当前访问量过大」）。
+    网关（family-hub）一直有备用链，餐照这条却只试一个模型——一限流就是整张图没认出来，
+    而「过一会儿再传一次」不该由用户来做。顺序：主模型 → 备用链，去重、去空。
+    """
+    primary = _settings()[2]
+    raw = os.getenv("LLM_VISION_FALLBACKS") or ""
+    if not raw.strip():
+        env_file = Path(__file__).resolve().parent.parent / ".env"
+        if env_file.exists():
+            for line in env_file.read_text(encoding="utf-8").splitlines():
+                k, _, v = line.strip().partition("=")
+                if k.strip() == "LLM_VISION_FALLBACKS":
+                    raw = v.strip().strip('"').strip("'")
+                    break
+    out = [primary] if primary else []
+    for m in (x.strip() for x in raw.split(",")):
+        if m and m not in out:
+            out.append(m)
+    return out or ["glm-4v-flash"]
+
+
 def encode_image(path: str | Path, max_side: int = 1280, quality: int = 85) -> str:
     """缩到长边 1280 再转 base64。原图直传既慢又容易超限。"""
     img = Image.open(path)
@@ -123,36 +147,58 @@ def _extract_json(text: str) -> dict:
 
 
 def recognize(path: str | Path, *, timeout: int = 60) -> dict:
-    """返回 {"readable","meal","items":[{dish,name,portion,cook,conf,note}]}"""
-    key, base, model = _settings()
+    """返回 {"readable","meal","items":[{dish,name,portion,cook,conf,note}]}
+
+    主模型限流（429）或返回读不懂时，顺着备用链再试——一家挂了不该让整张餐照没认出来。
+    全部失败才抛 VisionError，并把每个模型失败原因带上（前几条），别只留一句"失败了"。
+    """
+    key, base, _ = _settings()
     if not key or not base:
         raise VisionError("未配置 LLM_API_KEY / LLM_BASE_URL，无法调用视觉模型")
 
     b64 = encode_image(path)
-    payload = {
-        "model": model,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": _PROMPT},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                ],
-            }
-        ],
-        "temperature": 0.2,
-    }
-    resp = requests.post(
-        f"{base}/chat/completions",
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        json=payload,
-        timeout=timeout,
-    )
-    if resp.status_code != 200:
-        raise VisionError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-    data = resp.json()
-    text = data["choices"][0]["message"]["content"]
-    raw = _extract_json(text)
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": _PROMPT},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            ],
+        }
+    ]
+    errors: list[str] = []
+    raw = None
+    used = ""
+    for model in _models():
+        payload = {"model": model, "messages": messages, "temperature": 0.2}
+        try:
+            resp = requests.post(
+                f"{base}/chat/completions",
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json=payload,
+                timeout=timeout,
+            )
+        except requests.RequestException as exc:
+            errors.append(f"{model}: {exc}")
+            continue
+        if resp.status_code != 200:
+            errors.append(f"{model}: HTTP {resp.status_code}: {resp.text[:120]}")
+            continue
+        try:
+            text = resp.json()["choices"][0]["message"]["content"]
+            got = _extract_json(text)
+        except Exception as exc:
+            errors.append(f"{model}: 读不懂返回：{type(exc).__name__}: {str(exc)[:100]}")
+            continue
+        # 说「看得清」却一道菜都没给（实测 glm-4.1v-thinking-flash 会这样）：
+        # 不是空盘，是它没答出来——照样换下一个，别把一张有饭的图做成空餐单。
+        if got.get("readable", True) and not got.get("dishes"):
+            errors.append(f"{model}: 说看得清但没给出菜")
+            continue
+        raw, used = got, model
+        break
+    if raw is None:
+        raise VisionError("视觉模型都不可用（限流或返回异常）：" + "；".join(errors[-3:]))
 
     items: list[dict] = []
     for d in raw.get("dishes") or []:
@@ -175,6 +221,6 @@ def recognize(path: str | Path, *, timeout: int = 60) -> dict:
         "readable": bool(raw.get("readable", True)),
         "meal": (raw.get("meal") or "").strip(),
         "items": items,
-        "model": model,
+        "model": used,
         "raw": raw,
     }
